@@ -71,18 +71,22 @@ public class ClientApp {
                         }
 
 
-                        // Pedir o ficheiro de entrada (opcional)
-                        System.out.println("Escreve o caminho do ficheiro de entrada .txt (Enter para ignorar):");
-                        String inPath = scanner.nextLine().trim();
+                        String inPath = "";
+                        String source = java.nio.file.Files.readString(pyFile.toPath());
 
-                        if (!inPath.isBlank()) {
-                            File inputFile = new File(inPath);
+                        if (source.contains("input(")) {
+                            System.out.println("Escreve o caminho do ficheiro de entrada .txt :");
+                            inPath = scanner.nextLine().trim();
 
-                            if (!inputFile.isFile()
-                                    || !inputFile.canRead()
-                                    || !inputFile.getName().toLowerCase().endsWith(".txt")) {
-                                System.err.println("Ficheiro de entrada inválido ou inacessível: " + inPath);
-                                break;
+                            if (!inPath.isBlank()) {
+                                File inputFile = new File(inPath);
+
+                                if (!inputFile.isFile()
+                                        || !inputFile.canRead()
+                                        || !inputFile.getName().toLowerCase().endsWith(".txt")) {
+                                    System.err.println("Ficheiro de entrada inválido ou inacessível: " + inPath);
+                                    break;
+                                }
                             }
                         }
 
