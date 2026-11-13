@@ -12,10 +12,10 @@ import isel.cd.coderunner.execution.ResultRequest;
 import isel.cd.coderunner.execution.SubmitResponse;
 import redis.clients.jedis.RedisClient;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
@@ -141,10 +141,11 @@ public class ExecutionServiceImpl
     /**
      * Recebe o programa Python e o ficheiro de entrada por streaming gRPC.
      *
-     * Depois de receber os dados, crio um UUID, guardo os ficheiros
-     * e registo o pedido no Redis com estado PENDENTE.
+     * Crio o UUID e a pasta no início da chamada. Cada bloco é escrito
+     * logo em prog.py ou input.txt, sem juntar o ficheiro na memória.
      *
-     * A execução é colocada numa fila para não bloquear o cliente.
+     * No fim, registo o pedido no Redis com estado PENDENTE e coloco
+     * a execução numa fila para não bloquear o cliente.
      */
     @Override
     public StreamObserver<ProgramChunk> submitProgram(
@@ -152,95 +153,132 @@ public class ExecutionServiceImpl
 
         return new StreamObserver<>() {
 
-            // Buffer para juntar os blocos do programa Python.
-            private final ByteArrayOutputStream progBuffer =
-                    new ByteArrayOutputStream();
+            // Identificador criado no início, antes de chegar o ficheiro.
+            private final String requestId = UUID.randomUUID().toString();
 
-            // Buffer para juntar os blocos do ficheiro stdin.
-            private final ByteArrayOutputStream inputBuffer =
-                    new ByteArrayOutputStream();
+            // Pasta deste pedido: requests/<porto>/<uuid>.
+            private final Path reqDir = baseWorkDir.resolve(requestId);
+
+            // Ficheiros abertos no disco. Cada chunk é acrescentado aqui.
+            private OutputStream progOut;
+            private OutputStream inputOut;
+
+            private boolean responseSent;
+
+            private void openFiles() throws IOException {
+
+                if (progOut != null) {
+                    return;
+                }
+
+                Files.createDirectories(reqDir);
+                progOut = Files.newOutputStream(reqDir.resolve("prog.py"));
+                inputOut = Files.newOutputStream(reqDir.resolve("input.txt"));
+            }
+
+            private void closeFiles() {
+
+                try {
+                    if (progOut != null) {
+                        progOut.close();
+                    }
+                } catch (IOException e) {
+                    System.err.println(
+                            "[RunServer] Erro ao fechar prog.py: "
+                                    + e.getMessage()
+                    );
+                }
+
+                try {
+                    if (inputOut != null) {
+                        inputOut.close();
+                    }
+                } catch (IOException e) {
+                    System.err.println(
+                            "[RunServer] Erro ao fechar input.txt: "
+                                    + e.getMessage()
+                    );
+                }
+
+                progOut = null;
+                inputOut = null;
+            }
+
+            private void fail(String message) {
+
+                closeFiles();
+
+                if (!responseSent) {
+                    responseSent = true;
+                    responseObserver.onError(
+                            Status.INTERNAL
+                                    .withDescription(message)
+                                    .asRuntimeException()
+                    );
+                }
+            }
 
             @Override
             public void onNext(ProgramChunk chunk) {
 
                 try {
-                    // Identifico se o bloco recebido pertence ao programa.
-                    if (chunk.hasProgContent()) {
-                        chunk.getProgContent().writeTo(progBuffer);
+                    openFiles();
 
-                        // Caso contrário, verifico se pertence ao stdin.
+                    // O bloco do programa segue logo para o disco.
+                    if (chunk.hasProgContent()) {
+                        chunk.getProgContent().writeTo(progOut);
+                        progOut.flush();
+
                     } else if (chunk.hasInputContent()) {
-                        chunk.getInputContent().writeTo(inputBuffer);
+                        chunk.getInputContent().writeTo(inputOut);
+                        inputOut.flush();
                     }
 
                 } catch (IOException e) {
-                    // Registo o problema ao receber os dados.
                     System.err.println(
-                            "[RunServer] Erro ao receber chunks: "
+                            "[RunServer] Erro ao escrever chunk: "
                                     + e.getMessage()
                     );
+                    fail("Erro ao guardar o pedido: " + e.getMessage());
                 }
             }
 
             @Override
             public void onError(Throwable t) {
 
-                // Registo os erros ocorridos na comunicação com o cliente.
                 System.err.println(
                         "[RunServer] Erro no stream do cliente: "
                                 + t.getMessage()
                 );
+                closeFiles();
             }
 
             @Override
             public void onCompleted() {
 
-                // Gero um identificador único para o pedido.
-                String requestId = UUID.randomUUID().toString();
-
-                // Cada pedido fica guardado numa pasta própria.
-                Path reqDir = baseWorkDir.resolve(requestId);
-
-                boolean responseSent = false;
+                if (responseSent) {
+                    closeFiles();
+                    return;
+                }
 
                 try {
-                    // Crio a pasta do pedido.
-                    Files.createDirectories(reqDir);
-
-                    // Guardo o programa Python recebido.
-                    Files.write(
-                            reqDir.resolve("prog.py"),
-                            progBuffer.toByteArray()
-                    );
-
-                    // Guardo o stdin, mesmo que esteja vazio.
-                    Files.write(
-                            reqDir.resolve("input.txt"),
-                            inputBuffer.toByteArray()
-                    );
+                    // Garante prog.py e input.txt mesmo sem blocos.
+                    openFiles();
+                    closeFiles();
 
                     String key = "pedido:" + requestId;
 
-                    // Registo imediatamente o pedido no Redis.
-                    // Enquanto estiver na fila ou em execução,
-                    // o estado continua a ser PENDENTE.
                     redis.hset(key, Map.of(
                             "estado", "PENDENTE",
                             "servidor", serverAddress
                     ));
 
-                    // O registo expira após 24 horas.
                     redis.expire(key, 86400);
 
-                    // Coloco a execução no pool.
-                    // Se as N threads estiverem ocupadas,
-                    // o pedido fica automaticamente em espera.
                     workerPool.submit(
                             () -> processExecution(requestId, reqDir)
                     );
 
-                    // Devolvo o UUID ao cliente sem esperar
-                    // pelo fim da execução do programa Python.
                     responseObserver.onNext(
                             SubmitResponse.newBuilder()
                                     .setRequestId(requestId)
@@ -263,18 +301,7 @@ public class ExecutionServiceImpl
                             e.getMessage()
                     );
 
-                    // Só envio um erro gRPC se ainda não tiver
-                    // começado a enviar a resposta ao cliente.
-                    if (!responseSent) {
-                        responseObserver.onError(
-                                Status.INTERNAL
-                                        .withDescription(
-                                                "Erro ao preparar o pedido: "
-                                                        + e.getMessage()
-                                        )
-                                        .asRuntimeException()
-                        );
-                    }
+                    fail("Erro ao preparar o pedido: " + e.getMessage());
                 }
             }
         };
