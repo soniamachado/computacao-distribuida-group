@@ -88,7 +88,8 @@ public class DockerRunner {
      */
     public ExecutionOutcome runCode(
             String requestId,
-            Path requestDir) {
+            Path requestDir,
+            Runnable onContainerStarted) {
 
         String containerName = "run-" + requestId;
         String containerId = null;
@@ -144,6 +145,11 @@ public class DockerRunner {
 
             // Inicio a execução do contentor.
             dockerClient.startContainerCmd(containerId).exec();
+
+            // O contentor já existe e está a correr.
+            if (onContainerStarted != null) {
+                onContainerStarted.run();
+            }
 
             // Aguardo até o contentor terminar.
             dockerClient.waitContainerCmd(containerId)

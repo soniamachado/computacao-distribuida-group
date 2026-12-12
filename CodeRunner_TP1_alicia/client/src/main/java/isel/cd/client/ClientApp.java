@@ -311,6 +311,7 @@ public class ClientApp {
         }
 
         if (report.status == ExecutionStatus.PENDENTE
+                || report.status == ExecutionStatus.RUNNING
                 || report.status == ExecutionStatus.UNKNOWN) {
 
             System.out.printf(

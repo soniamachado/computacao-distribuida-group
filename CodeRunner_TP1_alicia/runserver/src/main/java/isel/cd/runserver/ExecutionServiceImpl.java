@@ -312,6 +312,7 @@ public class ExecutionServiceImpl
      * Executa o programa Python em segundo plano.
      *
      * Este método só começa quando existe uma thread disponível.
+     * Quando o contentor arranca, o Redis passa a RUNNING.
      * No final, atualizo o Redis com o estado e o código de saída.
      */
     private void processExecution(String requestId, Path reqDir) {
@@ -322,8 +323,13 @@ public class ExecutionServiceImpl
         );
 
         // Peço ao DockerRunner para executar o programa.
+        // RUNNING é gravado no Redis assim que o contentor arranca.
         DockerRunner.ExecutionOutcome outcome =
-                dockerRunner.runCode(requestId, reqDir);
+                dockerRunner.runCode(
+                        requestId,
+                        reqDir,
+                        () -> markRunning(requestId)
+                );
 
         // Atualizo o estado final do pedido no Redis.
         String key = "pedido:" + requestId;
@@ -340,6 +346,22 @@ public class ExecutionServiceImpl
                 outcome.status(),
                 outcome.exitCode()
         );
+    }
+
+
+    /**
+     * Marca o pedido como RUNNING no Redis.
+     *
+     * É chamado quando o contentor já foi criado e iniciado.
+     * Até aqui o estado continua PENDENTE, porque o pedido
+     * ainda estava na fila.
+     */
+    private void markRunning(String requestId) {
+
+        redis.hset("pedido:" + requestId, Map.of(
+                "estado", "RUNNING",
+                "servidor", serverAddress
+        ));
     }
 
 
@@ -383,6 +405,7 @@ public class ExecutionServiceImpl
         // Converto o estado do Redis para o enum utilizado pelo gRPC.
         ExecutionStatus statusEnum = switch (statusStr) {
             case "PENDENTE" -> ExecutionStatus.PENDENTE;
+            case "RUNNING" -> ExecutionStatus.RUNNING;
             case "CONCLUIDO" -> ExecutionStatus.CONCLUIDO;
             case "TIMEOUT" -> ExecutionStatus.TIMEOUT;
             default -> ExecutionStatus.ERRO;
@@ -397,9 +420,11 @@ public class ExecutionServiceImpl
                         .build()
         );
 
-        // Se ainda estiver pendente ou se o cliente
-        // apenas quiser consultar o estado, termino aqui.
-        if (statusEnum == ExecutionStatus.PENDENTE || request.getStatusOnly()) {
+        // PENDENTE ainda está na fila. RUNNING ainda está no contentor.
+        // Em ambos os casos não há resultado para enviar nem ficheiros para apagar.
+        if (statusEnum == ExecutionStatus.PENDENTE
+                || statusEnum == ExecutionStatus.RUNNING
+                || request.getStatusOnly()) {
 
             responseObserver.onCompleted();
             return;

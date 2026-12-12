@@ -130,7 +130,8 @@ public class DemoFila {
                     ExecutionStatus status =
                             obterEstado(blockingStub, id);
 
-                    if (status != ExecutionStatus.PENDENTE) {
+                    if (status != ExecutionStatus.PENDENTE
+                            && status != ExecutionStatus.RUNNING) {
                         concluidos++;
                     }
                 }

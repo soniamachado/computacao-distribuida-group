@@ -10,6 +10,7 @@ enum ExecutionStatus {
   CONCLUIDO = 2;
   TIMEOUT = 3;
   ERRO = 4;
+  RUNNING = 5;
 }
 
 service ExecutionService {

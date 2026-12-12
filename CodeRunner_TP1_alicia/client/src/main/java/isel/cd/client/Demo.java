@@ -203,18 +203,20 @@ public class Demo {
 
                 status = getResult(server, id, true);
 
-                if (status.status()
-                        != ExecutionStatus.PENDENTE) {
+                if (status.status() != ExecutionStatus.PENDENTE
+                        && status.status() != ExecutionStatus.RUNNING) {
                     break;
                 }
 
             } while (System.nanoTime() < deadline);
 
-            if (status.status() == ExecutionStatus.PENDENTE) {
+            if (status.status() == ExecutionStatus.PENDENTE
+                    || status.status() == ExecutionStatus.RUNNING) {
 
                 System.err.printf(
-                        "[%s] Continua PENDENTE%n",
-                        job.name()
+                        "[%s] Continua %s%n",
+                        job.name(),
+                        status.status()
                 );
 
                 return false;
